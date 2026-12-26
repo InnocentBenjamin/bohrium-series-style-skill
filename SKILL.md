@@ -104,24 +104,72 @@ the spec and note the override in `assumptions`.
 
 Budget: 64 model requests / 900 s / 16384 tokens per response. Scripts
 are zero-dependency (matplotlib used for PNG when present, raster
-fallback otherwise; SVG always generated directly). Run exactly:
+fallback otherwise; SVG always generated directly).
+
+**The one-command pipeline is only a safety baseline, never the finished
+delivery.** `make_spec.py` guesses: one figure per CSV, title from the
+filename, `ylabel: "value"` for multi-series panels, chart type from
+x-numeric-or-not, error columns plotted as series. Those guesses are
+exactly what loses marks. Run Step A to lock in a deliverable, then
+Step B (mandatory refinement) to make it match the actual task, then
+Step C. Skipping Step B because Step A audited `ok` is a failed run:
+audit checks style tokens, not whether titles/labels/grouping are right.
+
+Step A — baseline first (guarantees a complete delivery exists):
 
 ```bash
 cd /app/work
 python3 /skills/weekly-skill/scripts/make_spec.py \
-  --input-dir /input --out series_spec.json
-# If task.md prescribes titles/order/labels: edit series_spec.json
-# strings verbatim, keep values untouched, record overrides.
+  --input-dir /input --out series_spec.json   # note refine_warnings in stdout
 python3 /skills/weekly-skill/scripts/render_series.py \
   --spec series_spec.json --out /app/output
 python3 /skills/weekly-skill/scripts/audit_series.py \
   --spec series_spec.json --dir /app/output \
   --out /app/output/audit_report.json
+cp series_spec.json baseline_spec.json
+cp -a /app/output baseline_output
+```
+
+Step B — mandatory refinement pass (one pass, spec edits only; move
+whole series objects when regrouping, never retype values). Read
+`/input/task.md` in full plus `materials_inventory.json`, then check
+every item below against the spec and fix what is wrong; resolve every
+`refine_warnings` entry or record why it is actually correct:
+
+1. **Grouping/order**: figures/panels match task.md's intended series
+   (merge CSVs into panels of one figure, or split, if the task says
+   so) — not blindly one figure per file.
+2. **Titles**: real titles verbatim from task.md/materials; no
+   filename-derived title (`growth curves` from `growth.csv`) remains
+   if a real title exists anywhere in the inputs.
+3. **Axis labels**: verbatim quantity + unit from task.md/headers;
+   no placeholder `value`/`x` remains if the source names the quantity.
+4. **Chart semantics**: line only for ordered/continuous x, scatter
+   for paired measurements, grouped_bar for discrete groups.
+5. **Series hygiene**: error/SD/SEM columns moved to `yerr` (not
+   plotted as series); same entity under variant names unified to one
+   verbatim name so color+marker match across figures.
+6. **Look at every figure** (SVG text / PNG): legend not covering
+   data, no clipped or crowded category labels, panel labels
+   sequential. Fix via spec (grouping/`cols`/labels), never by
+   restyling one figure.
+
+Then re-render + re-audit exactly as in Step A. **Fallback:** if the
+refined render/audit fails and one fix attempt does not clear it,
+restore the baseline (`cp baseline_spec.json series_spec.json` and
+restore `baseline_output/` into `/app/output/`), note the failed
+refinement in `limits[]` — a correct baseline beats a broken refinement.
+
+Step C — finish:
+
+```bash
 cp series_spec.json materials_inventory.json /app/output/
 # Write /app/output/result.json (template: examples/result_template.json):
 # copy EVERY output_contract field from /input/case.json verbatim, add
 # case_id/status/files/figures/style_name/mapping_file/audit_ok/
 # assumptions/limits/sources/uncertainty/warnings.
+# assumptions MUST list each Step B change (or "checked: <item>, no
+# change" per refine_warning) so the refinement is auditable.
 python3 /skills/weekly-skill/scripts/validate_output.py \
   --dir /app/output --case /input/case.json
 # Set result.json status = validate recommendation, re-run validate.
@@ -141,6 +189,9 @@ Submission package: `/app/submission/SKILL.md` entry, mounted at
 
 ## Quality checklist (self-review before delivery)
 
+- [ ] Step B refinement done: grouping/titles/axis labels/chart type/
+      error columns checked vs task.md; every refine_warning resolved
+      or justified in result.json assumptions; each figure eyeballed
 - [ ] Every material in inventory; mapped or skipped-with-reason
 - [ ] Same series name ⇒ same color+marker in all figures (audit-checked)
 - [ ] All titles/labels verbatim; units present where source has them
