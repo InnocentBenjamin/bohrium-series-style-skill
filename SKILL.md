@@ -150,9 +150,12 @@ every item below against the spec and fix what is wrong; resolve every
    plotted as series); same entity under variant names unified to one
    verbatim name so color+marker match across figures.
 6. **Look at every figure** (SVG text / PNG): legend not covering
-   data, no clipped or crowded category labels, panel labels
-   sequential. Fix via spec (grouping/`cols`/labels), never by
-   restyling one figure.
+   data or the panel label, no clipped or crowded category labels
+   (renderer auto-rotates long ones), panel labels sequential, and
+   **no tofu boxes** — CJK text must render as real glyphs in the PNG
+   (renderer picks an installed CJK font; if boxes still appear, say
+   so in `limits[]` and point to the SVG, which carries exact text).
+   Fix via spec (grouping/`cols`/labels), never by restyling one figure.
 
 Then re-render + re-audit exactly as in Step A. **Fallback:** if the
 refined render/audit fails and one fix attempt does not clear it,
