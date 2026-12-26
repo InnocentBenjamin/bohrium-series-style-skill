@@ -14,7 +14,7 @@ Usage:
 import argparse, csv, json, math, os, shutil, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import (load_style, palette_color, marker, esc, fmt_num,
-                     nice_ticks, slugify, Canvas, hex_rgb)
+                     nice_ticks, slugify, panel_label, Canvas, hex_rgb)
 
 CHARTS = ("line", "bar", "grouped_bar", "scatter")
 
@@ -80,6 +80,13 @@ def panel_range(p):
     xp, yp = (xhi - xlo) * 0.05 or 1, (yhi - ylo) * 0.08 or 1
     return (xlo - xp, xhi + xp), (ylo - yp, yhi + yp)
 
+def rotate_cats(cats):
+    """Rotate category labels when they would crowd/overlap horizontally.
+    CJK glyphs count double width."""
+    if not cats: return False
+    width = max(sum(2 if ord(c) > 127 else 1 for c in str(cat)) for cat in cats)
+    return len(cats) > 8 or width > 16 or (len(cats) > 5 and width > 12)
+
 # ---------------- SVG ----------------
 def render_svg(fig, spec, style, color_idx, panel_start):
     typo, pal, geo = style["typography"], style["palette"], style["geometry"]
@@ -87,7 +94,9 @@ def render_svg(fig, spec, style, color_idx, panel_start):
     panels = fig["panels"]
     cols = fig.get("cols") or (1 if len(panels) == 1 else 2)
     rows = math.ceil(len(panels) / cols)
-    pw, ph = W / cols, 380
+    # extra bottom room so rotated category labels + xlabel never collide
+    ph = 475 if any(rotate_cats(p.get("categories")) for p in panels) else 380
+    pw = W / cols
     H = int(70 + rows * ph + 30)
     S = lambda pt: pt * 2.0  # pt -> svg units
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{geo["figure_width_mm"]}mm" '
@@ -103,8 +112,7 @@ def render_svg(fig, spec, style, color_idx, panel_start):
         (xa, xb), (ya, yb) = panel_range(p)
         X = lambda v: x0 + (v - xa) / (xb - xa) * (x1 - x0)
         Y = lambda v: y1 - (v - ya) / (yb - ya) * (y1 - y0)
-        letter = chr(ord("a") + panel_start + pi)
-        label = f"({letter})"
+        label = panel_label(panel_start + pi)
         labels.append(label)
         out.append(f'<text x="{x0+6}" y="{y0+24}" font-size="{S(typo["panel_label_pt"])}" '
                    f'font-weight="bold" fill="{pal["ink"]}">{label}</text>')
@@ -120,9 +128,16 @@ def render_svg(fig, spec, style, color_idx, panel_start):
         if p["chart"] in ("bar", "grouped_bar"):
             cats, ns = p["categories"], len(p["series"])
             slot = (x1 - x0) / len(cats); bw = slot * 0.72 / ns
+            rot = rotate_cats(cats)
             for ci, cat in enumerate(cats):
-                out.append(f'<text x="{x0+slot*(ci+0.5):.1f}" y="{y1+24}" text-anchor="middle" '
-                           f'font-size="{S(typo["tick_label_pt"])}" fill="{pal["ink"]}">{esc(cat)}</text>')
+                tx = x0 + slot * (ci + 0.5)
+                if rot:
+                    out.append(f'<text x="{tx:.1f}" y="{y1+20}" text-anchor="end" '
+                               f'transform="rotate(-30 {tx:.1f} {y1+20})" '
+                               f'font-size="{S(typo["tick_label_pt"])}" fill="{pal["ink"]}">{esc(cat)}</text>')
+                else:
+                    out.append(f'<text x="{tx:.1f}" y="{y1+24}" text-anchor="middle" '
+                               f'font-size="{S(typo["tick_label_pt"])}" fill="{pal["ink"]}">{esc(cat)}</text>')
             for si, s in enumerate(p["series"]):
                 col = palette_color(style, color_idx[s["name"]])
                 for ci, v in enumerate(s["y"]):
@@ -152,7 +167,8 @@ def render_svg(fig, spec, style, color_idx, panel_start):
                         out.append(f'<line x1="{X(x):.1f}" y1="{Y(y-e):.1f}" x2="{X(x):.1f}" y2="{Y(y+e):.1f}" stroke="{col}" stroke-width="1.2"/>')
         out.append(f'<rect x="{x0}" y="{y0}" width="{x1-x0}" height="{y1-y0}" fill="none" '
                    f'stroke="{pal["panel_border"]}" stroke-width="{geo["axis_linewidth_pt"]*1.6}"/>')
-        out.append(f'<text x="{(x0+x1)/2}" y="{y1+52}" text-anchor="middle" '
+        xlabel_dy = 118 if rotate_cats(p.get("categories")) else 52
+        out.append(f'<text x="{(x0+x1)/2}" y="{y1+xlabel_dy}" text-anchor="middle" '
                    f'font-size="{S(typo["axis_label_pt"])}" fill="{pal["ink"]}">{esc(p["xlabel"])}</text>')
         out.append(f'<text x="{cx+28}" y="{(y0+y1)/2}" text-anchor="middle" '
                    f'transform="rotate(-90 {cx+28} {(y0+y1)/2})" '
@@ -171,13 +187,42 @@ def render_svg(fig, spec, style, color_idx, panel_start):
     return "\n".join(out), labels
 
 # ---------------- PNG: matplotlib preferred ----------------
+_CJK_FONTS = ("Noto Sans CJK SC", "Noto Sans CJK JP", "Noto Sans CJK",
+              "Microsoft YaHei", "PingFang SC", "Source Han Sans SC",
+              "Noto Sans SC", "WenQuanYi Micro Hei", "WenQuanYi Zen Hei",
+              "SimHei", "Arial Unicode MS")
+
+def mpl_font_family(fig):
+    """DejaVu Sans has no CJK glyphs: Chinese titles/labels rendered as
+    tofu boxes. When the figure text needs CJK and a CJK font is
+    installed, put it first (works on old matplotlib too, which ignores
+    fallback lists); otherwise keep the locked DejaVu Sans first."""
+    texts = [fig.get("title", "")]
+    for p in fig.get("panels", []):
+        texts += [p.get("title", ""), p.get("xlabel", ""), p.get("ylabel", "")]
+        texts += [s.get("name", "") for s in p.get("series", [])]
+        texts += list(p.get("categories") or [])
+    needs_cjk = any(ord(c) > 0x2E7F for t in texts for c in str(t))
+    try:
+        from matplotlib import font_manager
+        available = {f.name for f in font_manager.fontManager.ttflist}
+    except Exception:
+        available = set()
+    cjk = next((f for f in _CJK_FONTS if f in available), None)
+    if needs_cjk and cjk:
+        return [cjk, "DejaVu Sans"]
+    return ["DejaVu Sans"] + ([cjk] if cjk else [])
+
 def render_png_mpl(fig, spec, style, color_idx, panel_start, path):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     typo, geo = style["typography"], style["geometry"]
+    family = mpl_font_family(fig)
     plt.rcParams.update({
-        "font.family": "DejaVu Sans", "font.size": typo["tick_label_pt"],
+        "font.family": family, "font.sans-serif": family,
+        "axes.unicode_minus": False,  # U+2212 missing from some CJK fonts
+        "font.size": typo["tick_label_pt"],
         "axes.titlesize": typo["axis_label_pt"], "axes.labelsize": typo["axis_label_pt"],
         "xtick.labelsize": typo["tick_label_pt"], "ytick.labelsize": typo["tick_label_pt"],
         "legend.fontsize": typo["legend_pt"], "axes.linewidth": geo["axis_linewidth_pt"],
@@ -201,7 +246,11 @@ def render_png_mpl(fig, spec, style, color_idx, panel_start, path):
                        edgecolor=style["palette"]["panel_border"],
                        linewidth=geo["bar_edge_linewidth_pt"],
                        yerr=s.get("yerr"), capsize=3)
-            ax.set_xticks(range(len(cats))); ax.set_xticklabels(cats)
+            ax.set_xticks(range(len(cats)))
+            if rotate_cats(cats):
+                ax.set_xticklabels(cats, rotation=30, ha="right")
+            else:
+                ax.set_xticklabels(cats)
             ax.axhline(0, color=style["palette"]["panel_border"], linewidth=geo["axis_linewidth_pt"])
         else:
             for s in p["series"]:
@@ -219,8 +268,9 @@ def render_png_mpl(fig, spec, style, color_idx, panel_start, path):
         ax.grid(axis="y", color=style["palette"]["grid"],
                 linewidth=geo["grid_linewidth_pt"], linestyle="--")
         ax.set_axisbelow(True)
-        ax.text(0.02, 0.96, f"({chr(ord('a')+panel_start+pi)})", transform=ax.transAxes,
-                fontsize=typo["panel_label_pt"], fontweight="bold", va="top")
+        # above the axes, so a best-location legend can never cover it
+        ax.text(0.0, 1.01, panel_label(panel_start + pi), transform=ax.transAxes,
+                fontsize=typo["panel_label_pt"], fontweight="bold", va="bottom")
         ax.legend(loc="best")
     for pi in range(len(panels), rows * cols):
         axes[pi // cols][pi % cols].axis("off")
@@ -246,7 +296,7 @@ def render_png_raster(fig, spec, style, color_idx, panel_start, path):
         (xa, xb), (ya, yb) = panel_range(p)
         X = lambda v: x0 + (v - xa) / (xb - xa) * (x1 - x0)
         Y = lambda v: y1 - (v - ya) / (yb - ya) * (y1 - y0)
-        cv.text(x0 + 10, y0 + 10, f"({chr(ord('a')+panel_start+pi)})", ink, scale=4)
+        cv.text(x0 + 10, y0 + 10, panel_label(panel_start + pi), ink, scale=4)
         for t in nice_ticks(ya, yb):
             if ya <= t <= yb:
                 for gx in range(int(x0), int(x1), 10):
@@ -361,6 +411,16 @@ def self_test():
     bad2 = json.loads(json.dumps(DEMO)); del bad2["figures"][1]["panels"][0]["categories"]
     check("bar without categories rejected", validate_spec(bad2) != [])
     check("same name same color index", series_color_index(DEMO) == {"Control": 0, "Treated": 1})
+    check("panel labels past z", [panel_label(i) for i in (0, 25, 26, 27, 51, 52)]
+          == ["(a)", "(z)", "(aa)", "(ab)", "(az)", "(ba)"])
+    check("long categories rotate, short do not",
+          rotate_cats(["Very long treatment name %d" % i for i in range(10)])
+          and not rotate_cats(["A", "B", "C"]))
+    fam = mpl_font_family({"title": "生长曲线", "panels": []})
+    check("cjk text puts installed cjk font first (else dejavu)",
+          fam[0] != "DejaVu Sans" or len(fam) == 1)
+    check("latin text keeps dejavu first",
+          mpl_font_family(DEMO["figures"][0])[0] == "DejaVu Sans")
     with tempfile.TemporaryDirectory() as d:
         rep = render_series(DEMO, d, force_raster=True)
         files = sorted(os.listdir(d))
@@ -370,6 +430,7 @@ def self_test():
               ["mapping.csv", "mapping.md", "style_config.json", "render_report.json"]))
         svg = open(os.path.join(d, "fig01_growth.svg"), encoding="utf-8").read()
         check("svg exact text + palette", "Growth curves" in svg and "#0072B2" in svg and "(a)" in svg)
+        check("svg font stack has cjk fallback", "Noto Sans CJK" in svg)
         svg2 = open(os.path.join(d, "fig02_yield.svg"), encoding="utf-8").read()
         check("panel labels continue (b)", "(b)" in svg2)
         from _common import png_size

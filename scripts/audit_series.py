@@ -14,7 +14,7 @@ Usage: audit_series.py --spec series_spec.json --dir /app/output [--out audit_re
 """
 import argparse, csv, json, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import load_style, palette_color, esc, png_size
+from _common import load_style, palette_color, esc, png_size, panel_label
 from render_series import validate_spec, series_color_index, DEMO, render_series
 
 def audit(spec, outdir, style=None):
@@ -62,7 +62,7 @@ def audit(spec, outdir, style=None):
             if esc(text) not in svg:
                 errors.append(f"figure {fi+1} svg missing verbatim text: {text!r}")
         for p in fig["panels"]:
-            label = f"({chr(ord('a')+panel_no)})"; panel_no += 1
+            label = panel_label(panel_no); panel_no += 1
             if label not in svg:
                 errors.append(f"figure {fi+1} missing panel label {label}")
             for s in p["series"]:

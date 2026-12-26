@@ -44,6 +44,15 @@ def nice_ticks(lo, hi, n=5):
         ticks.append(round(t, 10)); t += step
     return ticks
 
+def panel_label(n):
+    """0->(a) ... 25->(z), 26->(aa), 27->(ab): sequential panel labels
+    that stay readable past 26 panels (chr() would yield {( | } ~)."""
+    s, n = "", n + 1
+    while n:
+        n, r = divmod(n - 1, 26)
+        s = chr(ord("a") + r) + s
+    return f"({s})"
+
 def slugify(s, fallback="figure"):
     out = "".join(c if c.isalnum() else "_" for c in str(s).strip().lower())
     out = "_".join(p for p in out.split("_") if p)
