@@ -24,6 +24,8 @@ def _finite_num(v):
 
 def validate_spec(spec):
     errs = []
+    if not isinstance(spec, dict):
+        return ["spec must be a JSON object"]
     figs = spec.get("figures")
     if not isinstance(figs, list) or not figs:
         return ["spec.figures must be a non-empty list"]
@@ -348,11 +350,36 @@ def render_png_raster(fig, spec, style, color_idx, panel_start, path):
     cv.save(path)
     return f"raster_fallback(non_ascii_glyphs={cv.non_ascii})"
 
+MAPPING_FIELDS = ["figure_no", "figure_id", "title", "panel_labels",
+                  "chart_types", "source_materials", "series_names",
+                  "svg_file", "png_file", "png_engine"]
+
 def render_series(spec, outdir, style=None, force_raster=False):
     style = style or load_style()
+    os.makedirs(outdir, exist_ok=True)
+    if isinstance(spec, dict) and spec.get("figures") == []:
+        # Degrade, don't crash: no usable material still gets a complete,
+        # honest baseline (empty mapping + style + report) so the agent
+        # can deliver status=failed with reasons instead of a traceback.
+        with open(os.path.join(outdir, "mapping.csv"), "w", newline="",
+                  encoding="utf-8") as f:
+            csv.DictWriter(f, fieldnames=MAPPING_FIELDS).writeheader()
+        with open(os.path.join(outdir, "mapping.md"), "w", encoding="utf-8") as f:
+            f.write("# Material / figure mapping\n\nNo figures could be "
+                    "produced from the materials; see materials_inventory.json "
+                    "skipped reasons and result.json limits.\n")
+        with open(os.path.join(outdir, "style_config.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump(style, f, ensure_ascii=False, indent=2)
+        report = {"style_name": style["style_name"], "figures": 0, "panels": 0,
+                  "mapping": [], "series_color_index": {},
+                  "warning": "no figures in spec; nothing rendered"}
+        with open(os.path.join(outdir, "render_report.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump(report, f, ensure_ascii=False, indent=2)
+        return report
     errs = validate_spec(spec)
     if errs: raise ValueError("; ".join(errs))
-    os.makedirs(outdir, exist_ok=True)
     color_idx = series_color_index(spec)
     mapping, panel_start = [], 0
     for fi, fig in enumerate(spec["figures"], 1):
@@ -380,7 +407,7 @@ def render_series(spec, outdir, style=None, force_raster=False):
             "png_engine": engine})
         panel_start += len(fig["panels"])
     with open(os.path.join(outdir, "mapping.csv"), "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=list(mapping[0].keys())); w.writeheader(); w.writerows(mapping)
+        w = csv.DictWriter(f, fieldnames=MAPPING_FIELDS); w.writeheader(); w.writerows(mapping)
     md = ["# Material / figure mapping", "",
           "| # | Figure | Panels | Charts | Source materials | Series | SVG | PNG |",
           "|---|---|---|---|---|---|---|---|"]
@@ -453,6 +480,12 @@ def self_test():
         from _common import png_size
         check("raster png valid", png_size(os.path.join(d, "fig01_growth.png")) == (1700, 1150))
         check("report counts", rep["figures"] == 2 and rep["panels"] == 2)
+    with tempfile.TemporaryDirectory() as d:
+        rep0 = render_series({"figures": []}, d)
+        check("empty spec degrades, writes baseline, no crash",
+              rep0["figures"] == 0 and all(f in os.listdir(d) for f in
+              ["mapping.csv", "mapping.md", "style_config.json",
+               "render_report.json"]))
     print(f"render_series self-test: {ok}/{total}")
     return 0 if ok == total else 1
 

@@ -15,12 +15,23 @@ REQUIRED = ["case_id", "status", "files", "figures", "style_name",
             "mapping_file", "audit_ok", "assumptions", "limits",
             "sources", "uncertainty", "warnings"]
 
+_CONTRACT_META = {"format", "type", "description", "title", "$schema",
+                  "version", "notes", "example"}
+
 def contract_fields(case):
+    """output_contract schema varies by platform version; accept all
+    plausible shapes instead of silently checking nothing."""
     oc = (case or {}).get("output_contract") or {}
     if isinstance(oc, dict):
-        fields = oc.get("fields") or oc.get("required_fields") or []
-        if isinstance(fields, dict): fields = list(fields.keys())
-        return [str(f) for f in fields]
+        for key in ("fields", "required_fields", "required"):
+            fields = oc.get(key)
+            if fields:
+                if isinstance(fields, dict): fields = list(fields.keys())
+                return [str(f.get("name", f)) if isinstance(f, dict) else str(f)
+                        for f in fields]
+        if isinstance(oc.get("properties"), dict):
+            return [str(k) for k in oc["properties"]]
+        return [str(k) for k in oc if k not in _CONTRACT_META]
     if isinstance(oc, list):
         return [str(f.get("name", f)) if isinstance(f, dict) else str(f) for f in oc]
     return []
@@ -50,7 +61,8 @@ def validate(outdir, case=None):
     pngs = [f for f in os.listdir(outdir) if f.endswith(".png")] if os.path.isdir(outdir) else []
     if not svgs: errors.append("no SVG figures delivered")
     if len(pngs) < len(svgs): errors.append(f"PNG count {len(pngs)} < SVG count {len(svgs)}")
-    for fn in ("mapping.csv", "mapping.md", "style_config.json", "audit_report.json"):
+    for fn in ("mapping.csv", "mapping.md", "style_config.json", "audit_report.json",
+               "series_spec.json", "materials_inventory.json"):
         if not os.path.exists(os.path.join(outdir, fn)):
             errors.append(f"{fn} missing")
     audit_ok = None
@@ -61,6 +73,15 @@ def validate(outdir, case=None):
             if audit_ok is not True: warnings.append("audit_report ok != true")
         except Exception:
             errors.append("audit_report.json unparseable")
+    if result is not None:
+        figs = result.get("figures")
+        n_figs = figs if isinstance(figs, int) else (
+            len(figs) if isinstance(figs, list) else None)
+        if n_figs is not None and svgs and n_figs != len(svgs):
+            errors.append(f"result.json figures={n_figs} != {len(svgs)} SVG files")
+        if audit_ok is not None and isinstance(result.get("audit_ok"), bool) \
+                and result["audit_ok"] != audit_ok:
+            errors.append("result.json audit_ok != audit_report.json ok")
     if not svgs or result is None:
         status = "failed"
     elif errors or audit_ok is not True:
@@ -84,6 +105,9 @@ def self_test():
         render_series(DEMO, d, force_raster=True)
         rep = audit(DEMO, d)
         json.dump(rep, open(os.path.join(d, "audit_report.json"), "w"))
+        json.dump(DEMO, open(os.path.join(d, "series_spec.json"), "w"))
+        json.dump({"materials": [], "skipped": []},
+                  open(os.path.join(d, "materials_inventory.json"), "w"))
         files = sorted(os.listdir(d)) + ["result.json"]
         result = {"case_id": "demo-1", "status": "ok", "files": files,
                   "figures": 2, "style_name": rep["style_name"],
@@ -96,6 +120,22 @@ def self_test():
         del result["summary"]
         json.dump(result, open(os.path.join(d, "result.json"), "w"))
         check("missing contract field -> partial",
+              validate(d, case)["recommended_status"] == "partial")
+        check("contract schema variants all read",
+              contract_fields({"output_contract": {"summary": "s"}}) == ["summary"]
+              and contract_fields({"output_contract":
+                  {"type": "object", "properties": {"summary": {}}}}) == ["summary"]
+              and contract_fields({"output_contract":
+                  {"required": ["summary"]}}) == ["summary"]
+              and contract_fields({"output_contract": {"format": "json"}}) == [])
+        result["summary"] = "demo"; result["figures"] = 99
+        json.dump(result, open(os.path.join(d, "result.json"), "w"))
+        check("figures count mismatch -> partial",
+              validate(d, case)["recommended_status"] == "partial")
+        result["figures"] = 2
+        json.dump(result, open(os.path.join(d, "result.json"), "w"))
+        os.remove(os.path.join(d, "materials_inventory.json"))
+        check("missing materials_inventory -> partial",
               validate(d, case)["recommended_status"] == "partial")
         os.remove(os.path.join(d, "fig01_growth.svg")); os.remove(os.path.join(d, "fig02_yield.svg"))
         check("no figures -> failed", validate(d, case)["recommended_status"] == "failed")

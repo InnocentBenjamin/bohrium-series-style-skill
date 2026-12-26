@@ -19,15 +19,23 @@ def sha256(path):
     return h.hexdigest()
 
 def read_table(path):
-    delim = "\t" if path.lower().endswith(".tsv") else ","
+    text = None
     for enc in ("utf-8-sig", "gb18030"):
         try:
             with open(path, encoding=enc, newline="") as f:
-                rows = list(csv.reader(f, delimiter=delim))
-            return rows
+                text = f.read()
+            break
         except UnicodeDecodeError:
             continue
-    raise ValueError(f"cannot decode {path}")
+    if text is None:
+        raise ValueError(f"cannot decode {path}")
+    if path.lower().endswith(".tsv"):
+        delim = "\t"
+    else:  # sniff: European Excel exports use ;, some tools use tabs
+        first = next((ln for ln in text.splitlines() if ln.strip()), "")
+        delim = max((",", ";", "\t"), key=first.count)
+    import io
+    return list(csv.reader(io.StringIO(text), delimiter=delim))
 
 def is_num(s):
     try: return math.isfinite(float(s))
@@ -137,33 +145,121 @@ def figure_from_table(path, rows):
     if notes: fig["data_notes"] = notes
     return fig, None
 
+def _json_num(v):
+    if isinstance(v, bool): return None
+    if isinstance(v, (int, float)):
+        return float(v) if math.isfinite(v) else None
+    kind, val, _ = parse_cell(v) if isinstance(v, str) else ("text", None, None)
+    return val if kind == "num" else None
+
+def clean_json_figure(obj, rel):
+    """Fill contract defaults + drop non-finite points so a JSON material
+    that is merely incomplete still renders a baseline instead of
+    crashing the pipeline; every default/drop is noted for refinement."""
+    notes = []
+    stem = os.path.splitext(os.path.basename(rel))[0]
+    if not obj.get("id"): obj["id"] = stem
+    if not obj.get("title"):
+        obj["title"] = stem.replace("_", " ")
+        notes.append("JSON figure had no title; filename title inserted, "
+                     "replace verbatim if a real title exists")
+    obj.setdefault("source_materials", [rel])
+    for p in obj.get("panels", []):
+        if not isinstance(p, dict): continue
+        if p.get("chart") not in ("line", "bar", "grouped_bar", "scatter"):
+            p["chart"] = "grouped_bar" if p.get("categories") else "line"
+            notes.append(f"panel chart defaulted to {p['chart']}; verify semantics")
+        for key, default in (("xlabel", "x"), ("ylabel", "value")):
+            if not p.get(key):
+                p[key] = default
+                notes.append(f"panel {key} missing; placeholder '{default}' "
+                             "inserted, replace with verbatim quantity+unit")
+        series = [s for s in p.get("series", []) if isinstance(s, dict)]
+        p["series"] = series
+        for i, s in enumerate(series):
+            if not s.get("name"): s["name"] = f"series{i + 1}"
+        cats = p.get("categories")
+        if cats and series and all(isinstance(s.get("y"), list)
+                                   and len(s["y"]) == len(cats) for s in series):
+            keep = [i for i in range(len(cats))
+                    if all(_json_num(s["y"][i]) is not None for s in series)]
+            if len(keep) < len(cats):
+                notes.append(f"categories dropped (missing/non-finite value): "
+                             f"{[cats[i] for i in range(len(cats)) if i not in keep]}")
+            p["categories"] = [cats[i] for i in keep]
+            for s in series:
+                for key in ("y", "x", "yerr"):
+                    if isinstance(s.get(key), list) and len(s[key]) == len(cats):
+                        s[key] = [(_json_num(v) if key == "y" else v)
+                                  for v in (s[key][i] for i in keep)]
+        else:
+            for s in series:
+                ys = s.get("y") if isinstance(s.get("y"), list) else []
+                keep = [i for i, v in enumerate(ys) if _json_num(v) is not None]
+                if len(keep) < len(ys):
+                    notes.append(f"series '{s['name']}': {len(ys) - len(keep)} "
+                                 "missing/non-finite point(s) dropped")
+                for key in ("y", "x", "yerr"):
+                    if isinstance(s.get(key), list) and len(s[key]) == len(ys):
+                        s[key] = [(_json_num(v) if key == "y" else v)
+                                  for v in (s[key][i] for i in keep)]
+        p["series"] = [s for s in series if s.get("y")]
+    if notes:
+        obj["data_notes"] = list(obj.get("data_notes", [])) + notes
+    return obj
+
 def make_spec(input_dir):
-    figures, inventory, skipped = [], [], []
-    for fn in sorted(os.listdir(input_dir)):
-        path = os.path.join(input_dir, fn)
-        if not os.path.isfile(path): continue
-        entry = {"file": fn, "bytes": os.path.getsize(path), "sha256": sha256(path)}
+    figures, inventory, skipped, used_ids = [], [], [], set()
+    paths = []
+    for root, dirs, files in os.walk(input_dir):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for fn in sorted(files):
+            paths.append(os.path.relpath(os.path.join(root, fn), input_dir))
+    for rel in sorted(paths):
+        path = os.path.join(input_dir, rel)
+        fn = os.path.basename(rel)
+        entry = {"file": rel, "bytes": os.path.getsize(path), "sha256": sha256(path)}
         low = fn.lower()
         try:
             if low.endswith((".csv", ".tsv")):
                 rows = read_table(path)
                 entry.update(rows=max(len(rows) - 1, 0),
                              columns=rows[0] if rows else [])
-                fig, why = figure_from_table(path, rows) if len(rows) > 1 else (None, "empty")
-                if fig: figures.append(fig); entry["figure_id"] = fig["id"]
-                else: skipped.append({"file": fn, "reason": why})
+                fig, why = (figure_from_table(path, rows)
+                            if len(rows) > 1 else (None, "empty"))
+                # title row(s) above the real header (common Excel export)
+                skip = 1
+                while fig is None and len(rows) - skip > 1 and skip <= 2:
+                    fig, why = figure_from_table(path, rows[skip:])
+                    if fig is not None:
+                        title_row = " ".join(c.strip() for c in rows[skip - 1]
+                                             if c.strip())
+                        fig.setdefault("data_notes", []).insert(0,
+                            f"row(s) above header treated as title row "
+                            f"('{title_row}'); header is row {skip + 1}")
+                        entry["columns"] = rows[skip]
+                    skip += 1
+                if fig:
+                    fig["source_materials"] = [rel]
+                    figures.append(fig); entry["figure_id"] = fig["id"]
+                else: skipped.append({"file": rel, "reason": why})
             elif low.endswith(".json") and fn != "case.json":
                 with open(path, encoding="utf-8") as f: obj = json.load(f)
                 if isinstance(obj, dict) and obj.get("panels"):
-                    obj.setdefault("source_materials", [fn])
-                    figures.append(obj); entry["figure_id"] = obj.get("id", fn)
+                    obj = clean_json_figure(obj, rel)
+                    figures.append(obj); entry["figure_id"] = obj.get("id", rel)
                 else:
-                    skipped.append({"file": fn, "reason": "json without panels"})
+                    skipped.append({"file": rel, "reason": "json without panels"})
             else:
-                skipped.append({"file": fn, "reason": "unsupported material type; record in mapping notes"})
+                skipped.append({"file": rel, "reason": "unsupported material type; record in mapping notes"})
         except Exception as e:
-            skipped.append({"file": fn, "reason": f"{type(e).__name__}: {e}"})
+            skipped.append({"file": rel, "reason": f"{type(e).__name__}: {e}"})
         inventory.append(entry)
+    for fig in figures:  # duplicate stems (a.csv + a.tsv, subdirs): unique ids
+        base, n = fig.get("id") or "figure", 2
+        while fig.get("id") in used_ids:
+            fig["id"] = f"{base}_{n}"; n += 1
+        used_ids.add(fig.get("id"))
     return {"series_title": "Figure series", "figures": figures}, inventory, skipped
 
 def refine_warnings(spec):
@@ -173,7 +269,7 @@ def refine_warnings(spec):
     warns, names = [], set()
     for fig in spec.get("figures", []):
         fid = fig.get("id", "?")
-        stems = {os.path.splitext(m)[0].replace("_", " ")
+        stems = {os.path.splitext(os.path.basename(m))[0].replace("_", " ")
                  for m in fig.get("source_materials", [])}
         if fig.get("title") in stems:
             warns.append(f"{fid}: title is filename-derived; replace with "
@@ -263,6 +359,34 @@ def self_test():
         check("ragged row keeps file, drops short point",
               any(f["id"] == "ragged" for f in spec4["figures"])
               and not any(s["file"] == "ragged.csv" for s in skipped4))
+        # input-shape diversity: subdirs, ; delimiter, title row, JSON gaps
+        os.makedirs(os.path.join(d, "materials"))
+        open(os.path.join(d, "materials", "sub.csv"), "w").write(
+            "x,Y\n1,2\n2,3\n")
+        open(os.path.join(d, "semi.csv"), "w").write(
+            "Time;Control\n0;0.1\n2;0.3\n")
+        open(os.path.join(d, "titled.csv"), "w").write(
+            "Growth experiment,,\nTime,Control,Treated\n0,0.1,0.1\n2,0.3,0.2\n")
+        json.dump({"panels": [{"series": [{"name": "S", "x": [1, 2],
+                                            "y": [3, float("nan")]}]}]},
+                  open(os.path.join(d, "panel.json"), "w"))
+        spec5, inv5, _ = make_spec(d)
+        ids = [f["id"] for f in spec5["figures"]]
+        check("subdir material found + inventoried by relative path",
+              "sub" in ids and any(e["file"] == os.path.join("materials", "sub.csv")
+                                   for e in inv5))
+        check("semicolon-delimited csv parsed", "semi" in ids)
+        titled = [f for f in spec5["figures"] if f["id"] == "titled"]
+        check("title row above header handled+noted",
+              titled and any("title row" in n
+                             for n in titled[0].get("data_notes", [])))
+        panel = [f for f in spec5["figures"] if f["id"] == "panel"][0]
+        check("json gaps defaulted, NaN point dropped, spec valid",
+              panel["title"] == "panel"
+              and panel["panels"][0]["ylabel"] == "value"
+              and panel["panels"][0]["series"][0]["y"] == [3.0]
+              and validate_spec({"figures": [panel]}) == [])
+        check("figure ids unique", len(ids) == len(set(ids)))
     print(f"make_spec self-test: {ok}/{total}")
     return 0 if ok == total else 1
 
