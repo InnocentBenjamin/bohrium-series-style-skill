@@ -85,6 +85,38 @@ def make_spec(input_dir):
         inventory.append(entry)
     return {"series_title": "Figure series", "figures": figures}, inventory, skipped
 
+def refine_warnings(spec):
+    """Flag auto-spec guesses that MUST be checked against task.md/materials
+    in the mandatory refinement step (SKILL.md). Warnings only: never
+    auto-rename, drop, or regroup anything here."""
+    warns, names = [], set()
+    for fig in spec.get("figures", []):
+        fid = fig.get("id", "?")
+        stems = {os.path.splitext(m)[0].replace("_", " ")
+                 for m in fig.get("source_materials", [])}
+        if fig.get("title") in stems:
+            warns.append(f"{fid}: title is filename-derived; replace with "
+                         "task.md/material title verbatim if one exists")
+        for p in fig.get("panels", []):
+            if p.get("ylabel") == "value":
+                warns.append(f"{fid}: ylabel='value' is a placeholder; set the "
+                             "verbatim quantity+unit from task.md/headers")
+            cats = p.get("categories") or []
+            if len(cats) > 8 or any(len(str(c)) > 14 for c in cats):
+                warns.append(f"{fid}: many/long category labels; check crowding")
+            for s in p.get("series", []):
+                names.add(s.get("name", ""))
+                low = str(s.get("name", "")).lower()
+                if any(k in low for k in ("err", "sd", "sem", "std",
+                        "uncertain", "误差", "标准差", "标准误")):
+                    warns.append(f"{fid}: series '{s.get('name')}' looks like "
+                                 "an error column; if so move it to yerr, "
+                                 "do not plot it as a series")
+    if len(names) > 8:
+        warns.append(f"{len(names)} distinct series > 8 palette colors; "
+                     "colors will repeat — check grouping/naming")
+    return warns
+
 def self_test():
     import tempfile
     ok = total = 0
@@ -106,6 +138,15 @@ def self_test():
         check("unsupported skipped with reason", skipped and skipped[0]["file"] == "notes.txt")
         from render_series import validate_spec
         check("spec passes render validation", validate_spec(spec) == [])
+        w = refine_warnings(spec)
+        check("refine warnings flag filename title + placeholder ylabel",
+              any("filename-derived" in x for x in w)
+              and any("ylabel='value'" in x for x in w))
+        bad = {"figures": [{"id": "f", "title": "Real title",
+                "source_materials": ["f.csv"], "panels": [{"ylabel": "OD600",
+                "series": [{"name": "Control_err", "y": [0.1]}]}]}]}
+        check("refine warnings flag error column as series",
+              any("error column" in x for x in refine_warnings(bad)))
     print(f"make_spec self-test: {ok}/{total}")
     return 0 if ok == total else 1
 
@@ -123,4 +164,6 @@ if __name__ == "__main__":
     with open(inv_path, "w", encoding="utf-8") as f:
         json.dump({"materials": inv, "skipped": skipped}, f, ensure_ascii=False, indent=2)
     print(json.dumps({"figures": len(spec["figures"]), "materials": len(inv),
-                      "skipped": skipped}, ensure_ascii=False))
+                      "skipped": skipped,
+                      "refine_warnings": refine_warnings(spec)},
+                     ensure_ascii=False))
