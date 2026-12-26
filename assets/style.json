@@ -1,1 +1,88 @@
-{"annotation_rules":{"axis_labels":"verbatim from spec, include unit in parentheses when provided, never invent units","error_bars":"only when spec provides error values; cap width fixed, declared in caption/mapping notes","legend_labels":"verbatim series names from spec; same name => same color+marker in every figure","numbers":"tick labels max 4 significant digits; data labels copied from source values, never rounded silently","panel_labels":"lowercase letters in parentheses, sequential across the whole series in reading order"},"description":"Locked publication style for a figure series. Every figure in the series MUST use exactly these tokens; audit_series.py verifies them in each SVG.","export":{"formats":["svg","png"],"naming":"figNN_<slug>.svg / figNN_<slug>.png, NN zero-padded in series order","png_dpi":300,"svg_text_as_text":true},"geometry":{"axis_linewidth_pt":0.8,"bar_edge_linewidth_pt":0.6,"data_linewidth_pt":1.8,"dpi":300,"figure_height_mm":120,"figure_width_mm":170,"grid_linewidth_pt":0.5,"grid_style":"dashed","legend_frame":false,"legend_location":"best_inside_or_outside_right","marker_size_pt":5,"panel_label_format":"(a)","panel_label_position":"upper_left_inside","single_column_width_mm":85,"tick_direction":"out","tick_length_pt":3.5},"markers":["o","s","^","D","v","P","X","*"],"palette":{"background":"#FFFFFF","categorical":["#0072B2","#E69F00","#009E73","#CC79A7","#56B4E9","#D55E00","#F0E442","#000000"],"categorical_note":"Okabe-Ito colorblind-friendly palette, fixed order; series i always gets palette[i mod 8] in every figure","grid":"#CCCCCC","ink":"#1A1A1A","muted":"#666666","panel_border":"#333333","sequential":["#F7FBFF","#DEEBF7","#C6DBEF","#9ECAE1","#6BAED6","#4292C6","#2171B5","#084594"]},"style_name":"bohrium-series-style-v1","typography":{"annotation_pt":9,"axis_label_pt":10,"font_family":"DejaVu Sans, Arial, Helvetica, sans-serif","font_family_cjk_fallback":"Noto Sans CJK SC, Microsoft YaHei, DejaVu Sans, sans-serif","legend_pt":9,"min_font_pt":8,"panel_label_bold":true,"panel_label_pt":11,"tick_label_pt":9,"title_pt":11}}
+{
+  "annotation_rules": {
+    "axis_labels": "verbatim from spec, include unit in parentheses when provided, never invent units",
+    "error_bars": "only when spec provides error values; cap width fixed, declared in caption/mapping notes",
+    "legend_labels": "verbatim series names from spec; same name => same color+marker in every figure",
+    "numbers": "tick labels max 4 significant digits; data labels copied from source values, never rounded silently",
+    "panel_labels": "lowercase letters in parentheses, sequential across the whole series in reading order"
+  },
+  "description": "Locked publication style for a figure series. Every figure in the series MUST use exactly these tokens; audit_series.py verifies them in each SVG.",
+  "export": {
+    "formats": [
+      "svg",
+      "png"
+    ],
+    "naming": "figNN_<slug>.svg / figNN_<slug>.png, NN zero-padded in series order",
+    "png_dpi": 300,
+    "svg_text_as_text": true
+  },
+  "geometry": {
+    "axis_linewidth_pt": 0.8,
+    "bar_edge_linewidth_pt": 0.6,
+    "data_linewidth_pt": 1.8,
+    "dpi": 300,
+    "figure_height_mm": 120,
+    "figure_width_mm": 170,
+    "grid_linewidth_pt": 0.5,
+    "grid_style": "dashed",
+    "legend_frame": false,
+    "legend_location": "best_inside_or_outside_right",
+    "marker_size_pt": 5,
+    "panel_label_format": "(a)",
+    "panel_label_position": "upper_left_inside",
+    "single_column_width_mm": 85,
+    "tick_direction": "out",
+    "tick_length_pt": 3.5
+  },
+  "markers": [
+    "o",
+    "s",
+    "^",
+    "D",
+    "v",
+    "P",
+    "X",
+    "*"
+  ],
+  "palette": {
+    "background": "#FFFFFF",
+    "categorical": [
+      "#0072B2",
+      "#E69F00",
+      "#009E73",
+      "#CC79A7",
+      "#56B4E9",
+      "#D55E00",
+      "#F0E442",
+      "#000000"
+    ],
+    "categorical_note": "Okabe-Ito colorblind-friendly palette, fixed order; series i always gets palette[i mod 8] in every figure",
+    "grid": "#CCCCCC",
+    "ink": "#1A1A1A",
+    "muted": "#666666",
+    "panel_border": "#333333",
+    "sequential": [
+      "#F7FBFF",
+      "#DEEBF7",
+      "#C6DBEF",
+      "#9ECAE1",
+      "#6BAED6",
+      "#4292C6",
+      "#2171B5",
+      "#084594"
+    ]
+  },
+  "style_name": "bohrium-series-style-v1",
+  "typography": {
+    "annotation_pt": 9,
+    "axis_label_pt": 10,
+    "font_family": "DejaVu Sans, Noto Sans CJK SC, Noto Sans CJK JP, Microsoft YaHei, Arial, Helvetica, sans-serif",
+    "font_family_cjk_fallback": "Noto Sans CJK SC, Microsoft YaHei, DejaVu Sans, sans-serif",
+    "legend_pt": 9,
+    "min_font_pt": 8,
+    "panel_label_bold": true,
+    "panel_label_pt": 11,
+    "tick_label_pt": 9,
+    "title_pt": 11
+  }
+}
