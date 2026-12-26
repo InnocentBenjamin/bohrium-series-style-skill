@@ -18,6 +18,10 @@ from _common import (load_style, palette_color, marker, esc, fmt_num,
 
 CHARTS = ("line", "bar", "grouped_bar", "scatter")
 
+def _finite_num(v):
+    return (isinstance(v, (int, float)) and not isinstance(v, bool)
+            and math.isfinite(v))
+
 def validate_spec(spec):
     errs = []
     figs = spec.get("figures")
@@ -42,12 +46,19 @@ def validate_spec(spec):
                 if not s.get("name"): errs.append(f"{where}.series[{si}] missing name")
                 y = s.get("y")
                 if not isinstance(y, list) or not y or not all(
-                        isinstance(v, (int, float)) for v in y):
-                    errs.append(f"{where}.series[{si}] y must be non-empty numbers")
-                if s.get("x") is not None and len(s["x"]) != len(y or []):
-                    errs.append(f"{where}.series[{si}] x/y length mismatch")
-                if s.get("yerr") is not None and len(s["yerr"]) != len(y or []):
-                    errs.append(f"{where}.series[{si}] yerr/y length mismatch")
+                        _finite_num(v) for v in y):
+                    errs.append(f"{where}.series[{si}] y must be non-empty "
+                                "finite numbers (no NaN/inf)")
+                if s.get("x") is not None:
+                    if not isinstance(s["x"], list) or len(s["x"]) != len(y or []):
+                        errs.append(f"{where}.series[{si}] x/y length mismatch")
+                    elif not all(_finite_num(v) for v in s["x"]):
+                        errs.append(f"{where}.series[{si}] x must be finite numbers")
+                if s.get("yerr") is not None:
+                    if not isinstance(s["yerr"], list) or len(s["yerr"]) != len(y or []):
+                        errs.append(f"{where}.series[{si}] yerr/y length mismatch")
+                    elif not all(_finite_num(v) and v >= 0 for v in s["yerr"]):
+                        errs.append(f"{where}.series[{si}] yerr must be finite, >= 0")
             if p.get("chart") in ("bar", "grouped_bar"):
                 cats = p.get("categories")
                 if not cats: errs.append(f"{where} bar chart needs categories")
@@ -410,6 +421,12 @@ def self_test():
     check("empty y rejected", validate_spec(bad) != [])
     bad2 = json.loads(json.dumps(DEMO)); del bad2["figures"][1]["panels"][0]["categories"]
     check("bar without categories rejected", validate_spec(bad2) != [])
+    bad3 = json.loads(json.dumps(DEMO))
+    bad3["figures"][0]["panels"][0]["series"][0]["y"][1] = float("nan")
+    check("NaN y rejected (no silent nan coords)", validate_spec(bad3) != [])
+    bad4 = json.loads(json.dumps(DEMO))
+    bad4["figures"][1]["panels"][0]["series"][0]["yerr"] = [0.2, -0.1]
+    check("negative yerr rejected", validate_spec(bad4) != [])
     check("same name same color index", series_color_index(DEMO) == {"Control": 0, "Treated": 1})
     check("panel labels past z", [panel_label(i) for i in (0, 25, 26, 27, 51, 52)]
           == ["(a)", "(z)", "(aa)", "(ab)", "(az)", "(ba)"])

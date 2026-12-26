@@ -10,7 +10,7 @@ so material->figure mapping is mechanical and auditable.
 Usage: make_spec.py --input-dir /input --out series_spec.json
        make_spec.py --self-test
 """
-import argparse, csv, hashlib, json, os, sys
+import argparse, csv, hashlib, json, math, os, re, sys
 
 def sha256(path):
     h = hashlib.sha256()
@@ -30,31 +30,112 @@ def read_table(path):
     raise ValueError(f"cannot decode {path}")
 
 def is_num(s):
-    try: float(s); return True
+    try: return math.isfinite(float(s))
     except (TypeError, ValueError): return False
 
+_MISSING = {"", "na", "n/a", "nan", "null", "none", "-", "--", "inf",
+            "+inf", "-inf", "infinity", "+infinity", "-infinity", "缺失"}
+
+def parse_cell(s):
+    """-> ("num", value, err|None) | ("missing", None, None) | ("text",).
+    Missing/non-finite cells (empty, NA, NaN, inf: pandas/Excel defaults)
+    must never poison a figure or silently drop a whole series; "a±b"
+    cells carry their error bar with them."""
+    t = str(s).strip()
+    if t.lower() in _MISSING: return ("missing", None, None)
+    for sep in ("±", "+/-"):
+        if sep in t:
+            a, _, b = t.partition(sep)
+            try:
+                v, e = float(a), float(b)
+            except ValueError:
+                return ("text", None, None)
+            if math.isfinite(v) and math.isfinite(e):
+                return ("num", v, abs(e))
+            return ("missing", None, None)
+    if re.fullmatch(r"-?\d{1,3}(,\d{3})+(\.\d+)?", t):
+        t = t.replace(",", "")
+    try:
+        v = float(t)
+    except ValueError:
+        return ("text", None, None)
+    return ("num", v, None) if math.isfinite(v) else ("missing", None, None)
+
 def figure_from_table(path, rows):
-    header, data = rows[0], [r for r in rows[1:] if any(c.strip() for c in r)]
+    width = max(len(r) for r in rows)
+    header = rows[0] + [""] * (width - len(rows[0]))
+    data = [r + [""] * (width - len(r)) for r in rows[1:]
+            if any(c.strip() for c in r)]
     name = os.path.splitext(os.path.basename(path))[0]
-    numeric_cols = [j for j in range(1, len(header))
-                    if data and all(is_num(r[j]) for r in data if j < len(r))]
-    if not numeric_cols:
+    notes, parsed = [], {}
+    for j in range(width):
+        parsed[j] = [parse_cell(r[j]) for r in data]
+    numeric_cols = []
+    for j in range(1, width):
+        kinds = [c[0] for c in parsed[j]]
+        if "num" in kinds and "text" not in kinds:
+            numeric_cols.append(j)
+        elif header[j].strip():
+            why = "mixed numeric/text cells" if "num" in kinds else "non-numeric"
+            notes.append(f"column '{header[j].strip()}' not plotted ({why}); "
+                         "check it is not a series")
+    if not numeric_cols or not data:
         return None, "no numeric series columns"
-    first_numeric = all(is_num(r[0]) for r in data)
+    first_kinds = [c[0] for c in parsed[0]]
+    first_numeric = "num" in first_kinds and "text" not in first_kinds
     series = []
-    for j in numeric_cols:
-        s = {"name": header[j].strip() or f"series{j}",
-             "y": [float(r[j]) for r in data]}
-        if first_numeric: s["x"] = [float(r[0]) for r in data]
-        series.append(s)
+    if first_numeric:
+        for j in numeric_cols:
+            sname = header[j].strip() or f"series{j}"
+            pts = [(x[1], y[1], y[2]) for x, y in zip(parsed[0], parsed[j])
+                   if x[0] == y[0] == "num"]
+            dropped = len(data) - len(pts)
+            if not pts:
+                notes.append(f"series '{sname}' dropped: no usable points")
+                continue
+            if dropped:
+                notes.append(f"series '{sname}': {dropped} missing/non-finite "
+                             "point(s) dropped, not interpolated")
+            s = {"name": sname, "x": [p[0] for p in pts], "y": [p[1] for p in pts]}
+            if any(p[2] is not None for p in pts):
+                s["yerr"] = [p[2] or 0.0 for p in pts]
+                notes.append(f"series '{sname}': error bars parsed from ± cells")
+            series.append(s)
+    else:
+        live = []
+        for j in numeric_cols:
+            if any(c[0] == "num" for c in parsed[j]):
+                live.append(j)
+            else:
+                notes.append(f"series '{header[j].strip() or j}' dropped: "
+                             "all values missing")
+        keep = [i for i in range(len(data))
+                if all(parsed[j][i][0] == "num" for j in live)]
+        dropped_cats = [data[i][0].strip() for i in range(len(data)) if i not in keep]
+        if dropped_cats:
+            notes.append(f"categories dropped (missing value in some series): "
+                         f"{dropped_cats}; not imputed")
+        if not keep or not live:
+            return None, "all rows have missing values"
+        for j in live:
+            sname = header[j].strip() or f"series{j}"
+            s = {"name": sname, "y": [parsed[j][i][1] for i in keep]}
+            if any(parsed[j][i][2] is not None for i in keep):
+                s["yerr"] = [parsed[j][i][2] or 0.0 for i in keep]
+                notes.append(f"series '{sname}': error bars parsed from ± cells")
+            series.append(s)
+    if not series:
+        return None, "no usable series"
     panel = {"chart": "line" if first_numeric else "grouped_bar",
              "xlabel": header[0].strip() or "x",
              "ylabel": series[0]["name"] if len(series) == 1 else "value",
              "series": series}
     if not first_numeric:
-        panel["categories"] = [r[0].strip() for r in data]
-    return {"id": name, "title": name.replace("_", " "),
-            "source_materials": [os.path.basename(path)], "panels": [panel]}, None
+        panel["categories"] = [data[i][0].strip() for i in keep]
+    fig = {"id": name, "title": name.replace("_", " "),
+           "source_materials": [os.path.basename(path)], "panels": [panel]}
+    if notes: fig["data_notes"] = notes
+    return fig, None
 
 def make_spec(input_dir):
     figures, inventory, skipped = [], [], []
@@ -97,6 +178,9 @@ def refine_warnings(spec):
         if fig.get("title") in stems:
             warns.append(f"{fid}: title is filename-derived; replace with "
                          "task.md/material title verbatim if one exists")
+        for note in fig.get("data_notes", []):
+            warns.append(f"{fid}: {note}; record in result.json "
+                         "assumptions/limits")
         for p in fig.get("panels", []):
             if p.get("ylabel") == "value":
                 warns.append(f"{fid}: ylabel='value' is a placeholder; set the "
@@ -147,6 +231,38 @@ def self_test():
                 "series": [{"name": "Control_err", "y": [0.1]}]}]}]}
         check("refine warnings flag error column as series",
               any("error column" in x for x in refine_warnings(bad)))
+        # missing/non-finite cells: drop the point, never the series,
+        # never emit NaN into the spec
+        open(os.path.join(d, "miss.csv"), "w").write(
+            "Time,Control,Treated\n0,0.1,0.1\n2,NaN,\n4,0.7,NA\n6,inf,0.5\n")
+        spec2, _, _ = make_spec(d)
+        miss = [f for f in spec2["figures"] if f["id"] == "miss"][0]
+        ms = {s["name"]: s for s in miss["panels"][0]["series"]}
+        check("missing cells drop points not series",
+              ms["Control"]["y"] == [0.1, 0.7] and ms["Control"]["x"] == [0.0, 4.0]
+              and ms["Treated"]["y"] == [0.1, 0.5])
+        check("spec is strict JSON (no NaN/Infinity)",
+              "NaN" not in json.dumps(spec2) and "Infinity" not in json.dumps(spec2))
+        check("dropped points surfaced as refine warnings",
+              any("dropped, not interpolated" in x for x in refine_warnings(spec2)))
+        check("missing-data spec passes render validation",
+              validate_spec(spec2) == [])
+        open(os.path.join(d, "pm.csv"), "w").write(
+            "Group,Control,Treated\nA,3.1±0.2,2.2±0.1\nB,4.0±0.3,\nC,3.6±0.2,2.5±0.2\n")
+        spec3, _, _ = make_spec(d)
+        pm = [f for f in spec3["figures"] if f["id"] == "pm"][0]
+        ps = {s["name"]: s for s in pm["panels"][0]["series"]}
+        check("± cells become y+yerr",
+              ps["Control"]["y"] == [3.1, 3.6] and ps["Control"]["yerr"] == [0.2, 0.2])
+        check("bar category with missing value dropped+noted",
+              pm["panels"][0]["categories"] == ["A", "C"]
+              and any("categories dropped" in n for n in pm["data_notes"]))
+        open(os.path.join(d, "ragged.csv"), "w").write(
+            "Time,Control,Treated\n0,0.1\n2,0.3,0.2\n")
+        spec4, _, skipped4 = make_spec(d)
+        check("ragged row keeps file, drops short point",
+              any(f["id"] == "ragged" for f in spec4["figures"])
+              and not any(s["file"] == "ragged.csv" for s in skipped4))
     print(f"make_spec self-test: {ok}/{total}")
     return 0 if ok == total else 1
 
