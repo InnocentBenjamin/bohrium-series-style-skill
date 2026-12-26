@@ -56,11 +56,15 @@ in a mechanical mapping table and every text/number traceable to source.
 
 ## Input contract
 
-Materials under `/input` (detect by extension): CSV/TSV tables (utf-8 or
-gb18030, Chinese headers fine; first column = x or categories, remaining
-numeric columns = series), JSON objects with `{title, panels}` merged as
-figures, plus `case.json` (case_id, output_contract) and `task.md`
-(series purpose, required figure order/titles/labels if stated).
+Materials under `/input` (detect by extension, subdirectories scanned
+recursively and inventoried by relative path): CSV/TSV tables (utf-8 or
+gb18030, Chinese headers fine, comma/semicolon/tab delimiter sniffed,
+title row above the header tolerated; first column = x or categories,
+remaining numeric columns = series), JSON objects with `{title, panels}`
+merged as figures (missing title/labels/chart get noted placeholders
+for Step B to replace verbatim), plus `case.json` (case_id,
+output_contract) and `task.md` (series purpose, required figure
+order/titles/labels if stated).
 Images/PDFs as materials: record them in the inventory and mapping notes;
 re-plot from their underlying data when provided — do not trace or
 fabricate values from a picture. Excel is not read directly (export CSV).
@@ -134,6 +138,11 @@ python3 /skills/weekly-skill/scripts/audit_series.py \
 cp series_spec.json baseline_spec.json
 cp -a /app/output baseline_output
 ```
+
+If no material is usable, render still exits 0 with an empty mapping
+(`figures: 0`) and audit writes `ok: false` (exit 1 is expected there,
+not a pipeline crash): skip Step B, go to Step C with
+`status: "failed"` and the skipped reasons in `limits[]`.
 
 Step B — mandatory refinement pass (one pass, spec edits only; move
 whole series objects when regrouping, never retype values). Read
