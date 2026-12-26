@@ -36,7 +36,12 @@ in a mechanical mapping table and every text/number traceable to source.
 4. **No invented data.** Plotted values come from material files via
    `make_spec.py` or an explicit spec; no hand transcription of values
    into the spec when a material file exists. Error bars only when the
-   source provides errors, declared in mapping notes.
+   source provides errors, declared in mapping notes. Missing /
+   non-finite cells (empty, `NA`, `NaN`, `inf`) drop that point (or
+   bar category) with a `data_notes` entry — never interpolated,
+   never silently dropping the whole series; `a±b` cells become
+   value + `yerr`. Every such note lands in result.json
+   assumptions/limits via `refine_warnings`.
 5. **Every material accounted for.** Each input material appears in
    `materials_inventory.json` (sha256, rows, columns) and either maps to
    a figure in `mapping.csv` or is listed as skipped with a reason.
